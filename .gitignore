@@ -1,0 +1,6 @@
+node_modules/
+dist/
+test-results/
+benchmark-results.json
+*.log
+.DS_Store

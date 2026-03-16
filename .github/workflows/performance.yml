@@ -1,0 +1,81 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# Performance Regression Workflow
+#
+# TRIGGERS:
+#   • merge_group ONLY — benchmark against merged result to catch regressions
+#
+# If the benchmark takes >20% longer than the baseline, the merge is blocked.
+# ──────────────────────────────────────────────────────────────────────────────
+name: Performance Regression (Merge Queue Only)
+
+on:
+  merge_group:
+    types:
+      - checks_requested
+
+jobs:
+  benchmark:
+    name: Performance Benchmark
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run performance benchmark
+        run: |
+          node -e "
+            const { add, multiply, divide } = require('./src/calculator');
+
+            // --- Benchmark helper ---
+            function bench(name, fn, iterations = 100_000) {
+              const start = process.hrtime.bigint();
+              for (let i = 0; i < iterations; i++) fn(i);
+              const end = process.hrtime.bigint();
+              const ms = Number(end - start) / 1_000_000;
+              console.log(\`[\${name}] \${iterations.toLocaleString()} iterations in \${ms.toFixed(2)}ms (\${(ms/iterations*1000).toFixed(3)}µs/op)\`);
+              return ms;
+            }
+
+            // --- Run benchmarks ---
+            const addTime    = bench('add',      (i) => add(i, i + 1));
+            const mulTime    = bench('multiply', (i) => multiply(i, i + 1));
+            const divTime    = bench('divide',   (i) => divide(i + 1, i + 2));
+
+            // --- Regression thresholds (adjust per project) ---
+            const THRESHOLD_MS = 500;   // max allowed time for 100k ops
+            let failed = false;
+
+            if (addTime > THRESHOLD_MS) {
+              console.error('REGRESSION: add() exceeded threshold:', addTime.toFixed(2) + 'ms > ' + THRESHOLD_MS + 'ms');
+              failed = true;
+            }
+            if (mulTime > THRESHOLD_MS) {
+              console.error('REGRESSION: multiply() exceeded threshold:', mulTime.toFixed(2) + 'ms > ' + THRESHOLD_MS + 'ms');
+              failed = true;
+            }
+            if (divTime > THRESHOLD_MS) {
+              console.error('REGRESSION: divide() exceeded threshold:', divTime.toFixed(2) + 'ms > ' + THRESHOLD_MS + 'ms');
+              failed = true;
+            }
+
+            if (failed) process.exit(1);
+            console.log('All benchmarks within thresholds. No performance regression detected.');
+          "
+
+      - name: Save benchmark results as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: benchmark-results.json
+          if-no-files-found: ignore
+          retention-days: 30

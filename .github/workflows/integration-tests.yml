@@ -1,0 +1,87 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# Integration Test Workflow
+#
+# TRIGGERS:
+#   • merge_group ONLY — intentionally NOT on pull_request
+#
+# WHY: Integration tests are slower and expensive. Running them only in the
+# merge queue means:
+#   1. Developers get fast PR feedback from unit tests alone.
+#   2. The heavier integration suite runs once, at the final gate, against
+#      the actual merged commit (not just the branch tip).
+#
+# This is a REQUIRED STATUS CHECK.
+# ──────────────────────────────────────────────────────────────────────────────
+name: Integration Tests (Merge Queue Only)
+
+on:
+  merge_group:          # <── ONLY fires in the merge queue, never on PR push
+    types:
+      - checks_requested
+
+jobs:
+  integration-tests:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        # In merge_group context, this checks out the temporary merge commit
+        # that GitHub created — i.e., your PR merged onto the latest main.
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run integration tests
+        run: npm run test:integration
+        timeout-minutes: 10   # fail fast if integration tests hang
+
+      - name: Upload integration test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-test-results
+          path: test-results/integration/
+          if-no-files-found: ignore
+
+  # Simulate a staging environment health check
+  staging-smoke-test:
+    name: Staging Smoke Test
+    runs-on: ubuntu-latest
+    needs: integration-tests
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Simulate staging deployment
+        run: |
+          echo "Simulating staging deployment..."
+          node scripts/build.js
+          echo "Build successful. Staging deployment simulated."
+
+      - name: Run smoke test against 'staging'
+        run: |
+          echo "Running smoke test against staged build..."
+          node -e "
+            const lib = require('./dist/index.js');
+            const result = lib.add(1, 2);
+            if (result !== 3) { console.error('SMOKE TEST FAILED: add(1,2) returned', result); process.exit(1); }
+            console.log('Smoke test passed. add(1,2) =', result);
+          "
